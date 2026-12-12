@@ -17,7 +17,9 @@ local Config = {
         AutoStealEnabled = false,
         StealRange = 28,
         StealCooldown = 0.25,
-        InvisibilityEnabled = false
+        AutoReturnToBase = true,
+        InvisibilityEnabled = false,
+        HideCarriedBrainrot = true
     },
     Visuals = {
         EspEnabled = false,
@@ -109,6 +111,7 @@ local ScriptClosed = false
 local ActiveEspObjects = {}
 local SavedPartStates = {}
 local SavedGuiStates = {}
+local SavedBrainrotStates = {}
 
 local function TrackConnection(conn)
     table.insert(Connections, conn)
@@ -135,6 +138,22 @@ local function ClearAllEsp()
     end
 end
 
+local function RestoreBrainrotConcealment()
+    for part, saved in pairs(SavedBrainrotStates) do
+        if part and part.Parent then
+            pcall(function()
+                if part:IsA("BasePart") then
+                    part.LocalTransparencyModifier = 0
+                    part.Transparency = saved.Transparency
+                elseif saved.HadOffset and part:IsA("Motor6D") then
+                    part.C0 = saved.C0
+                end
+            end)
+        end
+    end
+    table.clear(SavedBrainrotStates)
+end
+
 local function RestoreInvisibility()
     for part, props in pairs(SavedPartStates) do
         if part and part.Parent and part:IsA("BasePart") then
@@ -154,6 +173,8 @@ local function RestoreInvisibility()
         end
     end
     table.clear(SavedGuiStates)
+
+    RestoreBrainrotConcealment()
 end
 
 -- Keybind System State
@@ -908,19 +929,30 @@ local VisualsPage = CreatePage("Visuals")
 CreateNavTab("Main", true)
 CreateNavTab("Visuals", false)
 
--- Populate Main Tab: Auto Steal & Invisibility
-AddToggle(MainPage, "AutoSteal", "Auto Steal", "Автоматически активирует кражу рядом без телепортации", false, function(v)
+-- Populate Main Tab: Auto Steal, Walk to Base & Invisibility
+AddToggle(MainPage, "AutoSteal", "Auto Steal", "Крадёт рядом и идёт на свою базу (без фризов и телепорта)", false, function(v)
     Config.Main.AutoStealEnabled = v
+end)
+
+AddToggle(MainPage, "AutoReturnBase", "Идти на свою базу", "Автоматически направляет персонажа к своей базе после кражи", true, function(v)
+    Config.Main.AutoReturnToBase = v
 end)
 
 AddSlider(MainPage, "Дистанция Auto Steal (studs)", 5, 80, 28, function(v)
     Config.Main.StealRange = v
 end)
 
-AddToggle(MainPage, "Invisibility", "Invisibility", "Скрывает персонажа локально без изменения физики", false, function(v)
+AddToggle(MainPage, "Invisibility", "Invisibility", "Скрывает персонажа и опускает украденного браинрота вниз", false, function(v)
     Config.Main.InvisibilityEnabled = v
     if not v then
         RestoreInvisibility()
+    end
+end)
+
+AddToggle(MainPage, "HideCarriedBrainrot", "Прятать браинрота под моделью", "Опускает украденного браинрота под персонажа/карту в невидимости", true, function(v)
+    Config.Main.HideCarriedBrainrot = v
+    if not v then
+        RestoreBrainrotConcealment()
     end
 end)
 
@@ -986,15 +1018,73 @@ TrackConnection(UserInputService.InputBegan:Connect(function(input, gameProcesse
 end))
 
 -- ==========================================
--- CORE LOGIC: Auto Steal, Invisibility, ESP
+-- CORE LOGIC: Cached Auto Steal + Base Walk, Invisibility, Fixed ESP
 -- ==========================================
 
+local SpawnBasePosition = nil
+local CachedBasePosition = nil
+local lastBaseScan = 0
+
+local function RefreshSpawnBase()
+    local char = LocalPlayer.Character
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
+    if root then
+        SpawnBasePosition = root.Position
+        if not CachedBasePosition then
+            CachedBasePosition = root.Position
+        end
+    end
+end
+
+if LocalPlayer.Character then
+    RefreshSpawnBase()
+end
+
+TrackConnection(LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.4)
+    if not ScriptClosed then
+        RefreshSpawnBase()
+    end
+end))
+
 local function GetRootPart(model)
-    if not model then return nil end
+    if not model or not model.Parent then return nil end
+    if model:IsA("BasePart") then return model end
     return model:FindFirstChild("HumanoidRootPart")
         or model:FindFirstChild("Head")
         or model.PrimaryPart
         or model:FindFirstChildWhichIsA("BasePart")
+end
+
+local function FindOwnBasePosition()
+    local now = os.clock()
+    if CachedBasePosition and (now - lastBaseScan < 3.0) then
+        return CachedBasePosition
+    end
+    lastBaseScan = now
+
+    local myName = LocalPlayer.Name:lower()
+    local myDisplay = (LocalPlayer.DisplayName or ""):lower()
+
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder") then
+            local n = obj.Name:lower()
+            local ownerAttr = tostring(obj:GetAttribute("Owner") or obj:GetAttribute("Player") or obj:GetAttribute("OwnerName") or ""):lower()
+            local isMyBase = (ownerAttr ~= "" and (ownerAttr == myName or ownerAttr == myDisplay))
+                or ((n:find("base") or n:find("plot") or n:find("home") or n:find("slot") or n:find("pad")) and (n:find(myName) or (myDisplay ~= "" and n:find(myDisplay))))
+
+            if isMyBase then
+                local part = obj:IsA("BasePart") and obj or GetRootPart(obj)
+                if part then
+                    CachedBasePosition = part.Position
+                    return CachedBasePosition
+                end
+            end
+        end
+    end
+
+    CachedBasePosition = SpawnBasePosition
+    return CachedBasePosition
 end
 
 local function IsStealPrompt(prompt)
@@ -1015,6 +1105,35 @@ local function IsStealPrompt(prompt)
     return false
 end
 
+-- Maintain a lightweight cache of ProximityPrompts without full-workspace scans every tick
+local PromptCache = {}
+for _, d in ipairs(Workspace:GetDescendants()) do
+    if d:IsA("ProximityPrompt") and IsStealPrompt(d) then
+        PromptCache[d] = true
+    end
+end
+
+TrackConnection(Workspace.DescendantAdded:Connect(function(d)
+    if ScriptClosed then return end
+    if d:IsA("ProximityPrompt") and IsStealPrompt(d) then
+        PromptCache[d] = true
+    end
+end))
+
+TrackConnection(Workspace.DescendantRemoving:Connect(function(d)
+    if d:IsA("ProximityPrompt") then
+        PromptCache[d] = nil
+    end
+end))
+
+local function GetPromptPart(prompt)
+    local p = prompt.Parent
+    if not p then return nil end
+    if p:IsA("BasePart") then return p end
+    if p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then return p.Parent end
+    return p:FindFirstChildWhichIsA("BasePart")
+end
+
 local function TriggerPromptSafely(prompt)
     if not prompt or not prompt.Parent then return end
     pcall(function()
@@ -1022,7 +1141,7 @@ local function TriggerPromptSafely(prompt)
             fireproximityprompt(prompt)
         else
             prompt:InputHoldBegin()
-            task.delay(math.max(prompt.HoldDuration or 0, 0.05), function()
+            task.delay(math.max(prompt.HoldDuration or 0, 0.04), function()
                 if prompt and prompt.Parent then
                     prompt:InputHoldEnd()
                 end
@@ -1031,44 +1150,149 @@ local function TriggerPromptSafely(prompt)
     end)
 end
 
--- 1. Safe Proximity Auto Steal Loop (no CFrame teleportation or snap-back)
+local function HasBrainrotInCharacter(char)
+    if not char then return false end
+    for _, obj in ipairs(char:GetChildren()) do
+        local n = obj.Name:lower()
+        if n:find("brainrot") or obj:GetAttribute("Brainrot") ~= nil or obj:GetAttribute("IsBrainrot") ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+-- 1. Smooth, Lag-Free Auto Steal + Base Walk (uses cached prompts + throttled MoveTo)
 task.spawn(function()
     local lastSteal = 0
-    while not ScriptClosed and task.wait(0.12) do
-        if ScriptClosed then break end
-        if not Config.Main.AutoStealEnabled then continue end
+    local lastMoveCommand = 0
+    local returningToBase = false
+    local returnUntil = 0
 
-        local now = os.clock()
-        if now - lastSteal < Config.Main.StealCooldown then continue end
+    while not ScriptClosed and task.wait(0.15) do
+        if ScriptClosed then break end
+        if not Config.Main.AutoStealEnabled then
+            returningToBase = false
+            continue
+        end
 
         local myChar = LocalPlayer.Character
         local myRoot = GetRootPart(myChar)
-        if not myRoot then continue end
+        local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+        if not myRoot or not myHum or myHum.Health <= 0 then continue end
 
-        local bestPrompt = nil
-        local bestDist = Config.Main.StealRange
+        local now = os.clock()
+        local carrying = HasBrainrotInCharacter(myChar)
 
-        for _, obj in ipairs(Workspace:GetDescendants()) do
-            if obj:IsA("ProximityPrompt") and IsStealPrompt(obj) then
-                local part = obj.Parent:IsA("BasePart") and obj.Parent or obj.Parent:FindFirstChildWhichIsA("BasePart")
-                if part then
-                    local dist = (myRoot.Position - part.Position).Magnitude
-                    if dist <= bestDist then
-                        bestDist = dist
-                        bestPrompt = obj
+        if carrying and Config.Main.AutoReturnToBase then
+            returningToBase = true
+            returnUntil = math.max(returnUntil, now + 4.5)
+        end
+
+        if returningToBase then
+            local basePos = FindOwnBasePosition()
+            if basePos and now < returnUntil then
+                local flatDist = (Vector3.new(basePos.X, myRoot.Position.Y, basePos.Z) - myRoot.Position).Magnitude
+                if flatDist > 5 then
+                    if now - lastMoveCommand >= 0.35 then
+                        lastMoveCommand = now
+                        pcall(function()
+                            myHum:MoveTo(basePos)
+                        end)
                     end
+                    continue
+                else
+                    returningToBase = false
                 end
+            else
+                returningToBase = false
             end
         end
 
-        if bestPrompt then
-            lastSteal = now
-            TriggerPromptSafely(bestPrompt)
+        if now - lastSteal >= Config.Main.StealCooldown then
+            local bestPrompt = nil
+            local bestDist = Config.Main.StealRange
+
+            for prompt in pairs(PromptCache) do
+                if not prompt or not prompt.Parent or not prompt.Enabled then
+                    PromptCache[prompt] = nil
+                else
+                    local part = GetPromptPart(prompt)
+                    if part then
+                        local dist = (myRoot.Position - part.Position).Magnitude
+                        if dist <= bestDist then
+                            bestDist = dist
+                            bestPrompt = prompt
+                        end
+                    end
+                end
+            end
+
+            if bestPrompt then
+                lastSteal = now
+                TriggerPromptSafely(bestPrompt)
+                if Config.Main.AutoReturnToBase then
+                    returningToBase = true
+                    returnUntil = now + 4.5
+                end
+            end
         end
     end
 end)
 
--- 2. Invisibility Loop (local visual concealment without CFrame/velocity tampering)
+-- 2. Invisibility + Lowering Carried Brainrot Under Character / Map
+local function ConcealCarriedBrainrot(char, root)
+    if not char or not root then return end
+
+    for _, obj in ipairs(char:GetDescendants()) do
+        local ancestorModel = obj:FindFirstAncestorWhichIsA("Model")
+        local ancestorTool = obj:FindFirstAncestorOfClass("Tool")
+        local isBrainrotItem = obj.Name:lower():find("brainrot")
+            or (ancestorModel and ancestorModel.Name:lower():find("brainrot"))
+            or (ancestorTool and ancestorTool.Name:lower():find("brainrot"))
+
+        if isBrainrotItem then
+            if obj:IsA("BasePart") then
+                if not SavedBrainrotStates[obj] then
+                    SavedBrainrotStates[obj] = { Transparency = obj.Transparency, HadOffset = false }
+                end
+                obj.LocalTransparencyModifier = 1
+                if obj.Transparency < 1 then
+                    obj.Transparency = 1
+                end
+            elseif obj:IsA("Motor6D") and Config.Main.HideCarriedBrainrot then
+                if not SavedBrainrotStates[obj] then
+                    SavedBrainrotStates[obj] = { C0 = obj.C0, HadOffset = true }
+                end
+                obj.C0 = CFrame.new(0, -14, 0)
+            end
+        end
+    end
+
+    if Config.Main.HideCarriedBrainrot then
+        for _, obj in ipairs(char:GetChildren()) do
+            if obj:IsA("Model") or obj:IsA("Tool") then
+                local n = obj.Name:lower()
+                if n:find("brainrot") or obj:GetAttribute("Brainrot") ~= nil or obj:GetAttribute("IsBrainrot") ~= nil then
+                    for _, part in ipairs(obj:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            if not SavedBrainrotStates[part] then
+                                SavedBrainrotStates[part] = { Transparency = part.Transparency, HadOffset = false }
+                            end
+                            part.LocalTransparencyModifier = 1
+                            if part.Transparency < 1 then
+                                part.Transparency = 1
+                            end
+                            pcall(function()
+                                part.CFrame = CFrame.new(root.Position.X, root.Position.Y - 14, root.Position.Z)
+                            end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 TrackConnection(RunService.RenderStepped:Connect(function()
     if ScriptClosed then return end
     local char = LocalPlayer.Character
@@ -1096,10 +1320,13 @@ TrackConnection(RunService.RenderStepped:Connect(function()
                 obj.Enabled = false
             end
         end
+
+        local root = GetRootPart(char)
+        ConcealCarriedBrainrot(char, root)
     end
 end))
 
--- 3. ESP System (Players & Brainrot targets)
+-- 3. Fixed ESP System (Players & Cached Brainrot Targets)
 local EspFolder = Instance.new("Folder")
 EspFolder.Name = "CoderScripts_BR_ESP"
 pcall(function() EspFolder.Parent = GuiParent end)
@@ -1111,6 +1338,7 @@ local MAX_HIGHLIGHTS = 24
 
 local function IsBrainrotCandidate(inst)
     if not inst or not inst.Parent then return false end
+    if Players:GetPlayerFromCharacter(inst) then return false end
     local n = inst.Name:lower()
     if n:find("brainrot") then return true end
     for _, attrName in ipairs({ "Brainrot", "IsBrainrot", "Rarity", "Income", "Value" }) do
@@ -1120,6 +1348,27 @@ local function IsBrainrotCandidate(inst)
     end
     return false
 end
+
+local BrainrotCache = {}
+for _, d in ipairs(Workspace:GetDescendants()) do
+    if (d:IsA("Model") or d:IsA("BasePart")) and IsBrainrotCandidate(d) then
+        BrainrotCache[d] = true
+    end
+end
+
+TrackConnection(Workspace.DescendantAdded:Connect(function(d)
+    if ScriptClosed then return end
+    if (d:IsA("Model") or d:IsA("BasePart")) and IsBrainrotCandidate(d) then
+        BrainrotCache[d] = true
+    end
+end))
+
+TrackConnection(Workspace.DescendantRemoving:Connect(function(d)
+    if BrainrotCache[d] then
+        BrainrotCache[d] = nil
+        DestroyEspEntry(d)
+    end
+end))
 
 task.spawn(function()
     while not ScriptClosed and task.wait(0.25) do
@@ -1160,10 +1409,12 @@ task.spawn(function()
         end
 
         if Config.Visuals.EspBrainrots then
-            for _, obj in ipairs(Workspace:GetDescendants()) do
-                if (obj:IsA("Model") or obj:IsA("BasePart")) and not Players:GetPlayerFromCharacter(obj) and IsBrainrotCandidate(obj) then
-                    local root = obj:IsA("BasePart") and obj or GetRootPart(obj)
-                    if root and not seen[obj] then
+            for obj in pairs(BrainrotCache) do
+                if not obj or not obj.Parent then
+                    BrainrotCache[obj] = nil
+                elseif not seen[obj] then
+                    local root = GetRootPart(obj)
+                    if root and root.Parent then
                         local dist = myPos and math.floor((myPos - root.Position).Magnitude) or 0
                         if dist <= Config.Visuals.MaxEspDistance then
                             seen[obj] = true
