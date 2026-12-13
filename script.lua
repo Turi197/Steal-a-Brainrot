@@ -1,4 +1,4 @@
--- CoderScripts Hub | Steal a Brainrot (Place ID: 109983668079237)
+-- CoderScripts Hub | Murder Mystery 2
 -- UI Style: Material 3 / Material You (Dark AMOLED) with Fluid M3 Animations, Expand/Shrink Resize & Full Unload
 
 local Players = game:GetService("Players")
@@ -13,26 +13,38 @@ local Camera = Workspace.CurrentCamera
 
 -- Configuration & State
 local Config = {
-    Main = {
-        AutoStealEnabled = false,
-        StealRange = 28,
-        StealCooldown = 0.25,
-        AutoReturnToBase = true,
-        InvisibilityEnabled = false,
-        HideCarriedBrainrot = true
+    Combat = {
+        SilentAimEnabled = false,
+        SilentAimFov = 140,
+        SilentAimHitPart = "HumanoidRootPart",
+        AimAssistEnabled = false,
+        AimAssistFov = 120,
+        AimAssistSmoothness = 0.25,
+        TriggerBotEnabled = false,
+        TriggerBotDelay = 0.04,
+        TargetMurdererOnly = false
     },
     Visuals = {
         EspEnabled = false,
-        EspPlayers = true,
-        EspBrainrots = true,
-        MaxEspDistance = 550
+        EspRoles = true,
+        EspGunDrop = true,
+        SpinBotEnabled = false,
+        SpinSpeed = 28
+    },
+    Player = {
+        AutoGunPickup = false,
+        WallHopEnabled = false,
+        SpeedEnabled = false,
+        WalkSpeed = 24,
+        JumpEnabled = false,
+        JumpPower = 65
     }
 }
 
 -- Window Size Constraints (Expand & Shrink)
 local WindowLimits = {
-    DefaultWidth = 520,
-    DefaultHeight = 360,
+    DefaultWidth = 540,
+    DefaultHeight = 380,
     MinWidth = 340,
     MinHeight = 220,
     MaxWidth = 960,
@@ -53,9 +65,11 @@ local Theme = {
     TextPrimary = Color3.fromRGB(230, 225, 229),
     TextSecondary = Color3.fromRGB(147, 143, 153),
     Outline = Color3.fromRGB(73, 69, 79),
-    Colors = {
-        Player = Color3.fromRGB(239, 83, 80),
-        Brainrot = Color3.fromRGB(255, 193, 7)
+    Roles = {
+        Murderer = Color3.fromRGB(239, 83, 80),
+        Sheriff = Color3.fromRGB(66, 165, 245),
+        Innocent = Color3.fromRGB(102, 187, 106),
+        Gun = Color3.fromRGB(255, 213, 79)
     }
 }
 
@@ -87,16 +101,16 @@ local function GetGuiParent()
 end
 
 local GuiParent = GetGuiParent()
-if GuiParent:FindFirstChild("CoderScripts_Brainrot") then
-    GuiParent:FindFirstChild("CoderScripts_Brainrot"):Destroy()
+if GuiParent:FindFirstChild("CoderScripts_MM2") then
+    GuiParent:FindFirstChild("CoderScripts_MM2"):Destroy()
 end
-if GuiParent:FindFirstChild("CoderScripts_BR_ESP") then
-    GuiParent:FindFirstChild("CoderScripts_BR_ESP"):Destroy()
+if GuiParent:FindFirstChild("CoderScripts_MM2_ESP") then
+    GuiParent:FindFirstChild("CoderScripts_MM2_ESP"):Destroy()
 end
 
 -- Create ScreenGui
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "CoderScripts_Brainrot"
+ScreenGui.Name = "CoderScripts_MM2"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.IgnoreGuiInset = true
@@ -109,9 +123,7 @@ end
 local Connections = {}
 local ScriptClosed = false
 local ActiveEspObjects = {}
-local SavedPartStates = {}
-local SavedGuiStates = {}
-local SavedBrainrotStates = {}
+local SilentAimTargetPart = nil
 
 local function TrackConnection(conn)
     table.insert(Connections, conn)
@@ -138,43 +150,16 @@ local function ClearAllEsp()
     end
 end
 
-local function RestoreBrainrotConcealment()
-    for part, saved in pairs(SavedBrainrotStates) do
-        if part and part.Parent then
-            pcall(function()
-                if part:IsA("BasePart") then
-                    part.LocalTransparencyModifier = 0
-                    part.Transparency = saved.Transparency
-                elseif saved.HadOffset and part:IsA("Motor6D") then
-                    part.C0 = saved.C0
-                end
-            end)
-        end
+local function RestoreMovement()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            hum.WalkSpeed = 16
+            hum.JumpPower = 50
+            hum.AutoRotate = true
+        end)
     end
-    table.clear(SavedBrainrotStates)
-end
-
-local function RestoreInvisibility()
-    for part, props in pairs(SavedPartStates) do
-        if part and part.Parent and part:IsA("BasePart") then
-            pcall(function()
-                part.LocalTransparencyModifier = 0
-                part.Transparency = props.Transparency
-            end)
-        end
-    end
-    table.clear(SavedPartStates)
-
-    for gui, wasEnabled in pairs(SavedGuiStates) do
-        if gui and gui.Parent and gui:IsA("BillboardGui") then
-            pcall(function()
-                gui.Enabled = wasEnabled
-            end)
-        end
-    end
-    table.clear(SavedGuiStates)
-
-    RestoreBrainrotConcealment()
 end
 
 -- Keybind System State
@@ -221,10 +206,17 @@ local function CloseScriptCompletely()
     ScriptClosed = true
     isResizing = false
     isDraggingWindow = false
+    SilentAimTargetPart = nil
 
-    Config.Main.AutoStealEnabled = false
-    Config.Main.InvisibilityEnabled = false
+    Config.Combat.SilentAimEnabled = false
+    Config.Combat.AimAssistEnabled = false
+    Config.Combat.TriggerBotEnabled = false
     Config.Visuals.EspEnabled = false
+    Config.Visuals.SpinBotEnabled = false
+    Config.Player.AutoGunPickup = false
+    Config.Player.WallHopEnabled = false
+    Config.Player.SpeedEnabled = false
+    Config.Player.JumpEnabled = false
 
     HoveredFeature = nil
     BindingTarget = nil
@@ -236,9 +228,9 @@ local function CloseScriptCompletely()
     table.clear(Connections)
 
     ClearAllEsp()
-    RestoreInvisibility()
+    RestoreMovement()
 
-    local espFolder = GuiParent:FindFirstChild("CoderScripts_BR_ESP")
+    local espFolder = GuiParent:FindFirstChild("CoderScripts_MM2_ESP")
     if espFolder then pcall(function() espFolder:Destroy() end) end
 
     PlayTween(MainScale, Motion.Accelerate, { Scale = 0.88 })
@@ -375,7 +367,7 @@ TitleLabel.BackgroundTransparency = 1
 TitleLabel.Parent = TopBar
 
 local SubTitleLabel = Instance.new("TextLabel")
-SubTitleLabel.Text = "Steal a Brainrot • RightShift"
+SubTitleLabel.Text = "Murder Mystery 2 • RightShift"
 SubTitleLabel.Font = Enum.Font.Gotham
 SubTitleLabel.TextSize = 12
 SubTitleLabel.TextColor3 = Theme.TextSecondary
@@ -411,7 +403,7 @@ local NavLayout = Instance.new("UIListLayout")
 NavLayout.FillDirection = Enum.FillDirection.Horizontal
 NavLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 NavLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-NavLayout.Padding = UDim.new(0, 12)
+NavLayout.Padding = UDim.new(0, 10)
 NavLayout.Parent = NavBar
 
 -- Resize Grip Handle (Bottom-Right Corner, Expand & Shrink)
@@ -525,7 +517,7 @@ local Pages = {}
 local NavButtons = {}
 local NavScales = {}
 local ActiveTabName = nil
-local TabOrder = { "Main", "Visuals" }
+local TabOrder = { "Combat", "Visuals", "Player" }
 
 local function GetTabIndex(name)
     for idx, tab in ipairs(TabOrder) do
@@ -581,7 +573,7 @@ end
 local function SwitchTab(targetName)
     if ScriptClosed or ActiveTabName == targetName then return end
     local prevName = ActiveTabName
-    local direction = (GetTabIndex(targetName) >= GetTabIndex(prevName or "Main")) and 1 or -1
+    local direction = (GetTabIndex(targetName) >= GetTabIndex(prevName or "Combat")) and 1 or -1
     ActiveTabName = targetName
 
     for tabName, btn in pairs(NavButtons) do
@@ -619,7 +611,7 @@ end
 local function CreateNavTab(name, isDefault)
     local btn = Instance.new("TextButton")
     btn.Name = name .. "Tab"
-    btn.Size = UDim2.new(0.45, 0, 0, 38)
+    btn.Size = UDim2.new(0.31, 0, 0, 38)
     btn.BackgroundColor3 = isDefault and Theme.SecondaryContainer or Theme.SurfaceContainer
     btn.Text = name
     btn.Font = Enum.Font.GothamSemibold
@@ -922,52 +914,166 @@ local function AddSlider(page, title, minVal, maxVal, defaultVal, callback)
     end))
 end
 
+-- Component: Material 3 Cycle Selector Card
+local function AddSelector(page, id, title, desc, options, defaultIndex, callback)
+    local card = Instance.new("Frame")
+    card.Name = id
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.Position = UDim2.new(0, 0, 0, 0)
+    card:SetAttribute("BasePos", card.Position)
+    card.BackgroundColor3 = Theme.SurfaceContainer
+    card.BorderSizePixel = 0
+    card.Parent = page
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 16)
+    corner.Parent = card
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Text = title
+    titleLbl.Font = Enum.Font.GothamSemibold
+    titleLbl.TextSize = 15
+    titleLbl.TextColor3 = Theme.TextPrimary
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.Position = UDim2.new(0, 16, 0, 10)
+    titleLbl.Size = UDim2.new(0.55, 0, 0, 20)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Parent = card
+
+    local descLbl = Instance.new("TextLabel")
+    descLbl.Text = desc
+    descLbl.Font = Enum.Font.Gotham
+    descLbl.TextSize = 12
+    descLbl.TextColor3 = Theme.TextSecondary
+    descLbl.TextXAlignment = Enum.TextXAlignment.Left
+    descLbl.Position = UDim2.new(0, 16, 0, 32)
+    descLbl.Size = UDim2.new(0.55, 0, 0, 18)
+    descLbl.BackgroundTransparency = 1
+    descLbl.Parent = card
+
+    local idx = defaultIndex or 1
+    local cycleBtn = Instance.new("TextButton")
+    cycleBtn.Size = UDim2.new(0, 128, 0, 32)
+    cycleBtn.Position = UDim2.new(1, -144, 0.5, -16)
+    cycleBtn.BackgroundColor3 = Theme.SecondaryContainer
+    cycleBtn.Text = options[idx]
+    cycleBtn.Font = Enum.Font.GothamBold
+    cycleBtn.TextSize = 12
+    cycleBtn.TextColor3 = Theme.Primary
+    cycleBtn.AutoButtonColor = false
+    cycleBtn.Parent = card
+
+    local cycleCorner = Instance.new("UICorner")
+    cycleCorner.CornerRadius = UDim.new(1, 0)
+    cycleCorner.Parent = cycleBtn
+
+    cycleBtn.MouseButton1Click:Connect(function()
+        if ScriptClosed then return end
+        idx = (idx % #options) + 1
+        cycleBtn.Text = options[idx]
+        PlayTween(cycleBtn, Motion.Snap, { BackgroundColor3 = Theme.SurfaceHigh })
+        task.delay(0.1, function()
+            if not ScriptClosed then
+                PlayTween(cycleBtn, Motion.Snap, { BackgroundColor3 = Theme.SecondaryContainer })
+            end
+        end)
+        callback(options[idx])
+    end)
+end
+
 -- Build Pages & Bottom Navigation
-local MainPage = CreatePage("Main")
+local CombatPage = CreatePage("Combat")
 local VisualsPage = CreatePage("Visuals")
+local PlayerPage = CreatePage("Player")
 
-CreateNavTab("Main", true)
+CreateNavTab("Combat", true)
 CreateNavTab("Visuals", false)
+CreateNavTab("Player", false)
 
--- Populate Main Tab: Auto Steal, Walk to Base & Invisibility
-AddToggle(MainPage, "AutoSteal", "Auto Steal", "Крадёт рядом и идёт на свою базу (без фризов и телепорта)", false, function(v)
-    Config.Main.AutoStealEnabled = v
+-- Populate Combat Tab
+AddToggle(CombatPage, "SilentAim", "Silent Aim", "Наводит броски ножа и выстрелы в FOV", false, function(v)
+    Config.Combat.SilentAimEnabled = v
 end)
 
-AddToggle(MainPage, "AutoReturnBase", "Идти на свою базу", "Автоматически направляет персонажа к своей базе после кражи", true, function(v)
-    Config.Main.AutoReturnToBase = v
+AddSlider(CombatPage, "Silent Aim FOV (px)", 30, 400, 140, function(v)
+    Config.Combat.SilentAimFov = v
 end)
 
-AddSlider(MainPage, "Дистанция Auto Steal (studs)", 5, 80, 28, function(v)
-    Config.Main.StealRange = v
+AddSelector(CombatPage, "SilentHitPart", "Hitbox Silent Aim", "Часть тела для попадания", { "HumanoidRootPart", "Head", "UpperTorso" }, 1, function(v)
+    Config.Combat.SilentAimHitPart = v
 end)
 
-AddToggle(MainPage, "Invisibility", "Invisibility", "Скрывает персонажа и опускает украденного браинрота вниз", false, function(v)
-    Config.Main.InvisibilityEnabled = v
-    if not v then
-        RestoreInvisibility()
-    end
+AddToggle(CombatPage, "AimAssist", "Aim Assist", "Плавное доведение камеры на цель в FOV", false, function(v)
+    Config.Combat.AimAssistEnabled = v
 end)
 
-AddToggle(MainPage, "HideCarriedBrainrot", "Прятать браинрота под моделью", "Опускает украденного браинрота под персонажа/карту в невидимости", true, function(v)
-    Config.Main.HideCarriedBrainrot = v
-    if not v then
-        RestoreBrainrotConcealment()
-    end
+AddSlider(CombatPage, "Aim Assist FOV (px)", 30, 400, 120, function(v)
+    Config.Combat.AimAssistFov = v
 end)
 
--- Populate Visuals Tab: ESP
-AddToggle(VisualsPage, "EspMaster", "ESP", "Подсветка игроков и Brainrot-целей", false, function(v)
+AddSlider(CombatPage, "Плавность Aim Assist (%)", 5, 100, 25, function(v)
+    Config.Combat.AimAssistSmoothness = v / 100
+end)
+
+AddToggle(CombatPage, "TriggerBot", "Trigger Bot", "Автоматический выстрел/атака при наведении на врага", false, function(v)
+    Config.Combat.TriggerBotEnabled = v
+end)
+
+AddToggle(CombatPage, "TargetMurdererOnly", "Только Murderer", "Наводить Silent/Aim/Trigger только на убийцу", false, function(v)
+    Config.Combat.TargetMurdererOnly = v
+end)
+
+-- Populate Visuals Tab
+AddToggle(VisualsPage, "EspRoles", "ESP Roles", "Подсветка Murderer, Sheriff, Innocent и упавшего пистолета", false, function(v)
     Config.Visuals.EspEnabled = v
     if not v then ClearAllEsp() end
 end)
 
-AddToggle(VisualsPage, "EspBrainrots", "ESP: Brainrots", "Подсветка Brainrot-объектов и дистанции", true, function(v)
-    Config.Visuals.EspBrainrots = v
+AddToggle(VisualsPage, "EspGunDrop", "ESP: Упавший пистолет", "Подсвечивать GunDrop на карте", true, function(v)
+    Config.Visuals.EspGunDrop = v
 end)
 
-AddToggle(VisualsPage, "EspPlayers", "ESP: Игроки", "Подсветка других игроков", true, function(v)
-    Config.Visuals.EspPlayers = v
+AddToggle(VisualsPage, "SpinBot", "SpinBot", "Быстрое вращение персонажа", false, function(v)
+    Config.Visuals.SpinBotEnabled = v
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.AutoRotate = not v end
+end)
+
+AddSlider(VisualsPage, "Скорость SpinBot", 5, 80, 28, function(v)
+    Config.Visuals.SpinSpeed = v
+end)
+
+-- Populate Player Tab
+AddToggle(PlayerPage, "AutoGunPickup", "Авто подбор пистолета", "Автоматически подбирает упавший пистолет (GunDrop)", false, function(v)
+    Config.Player.AutoGunPickup = v
+end)
+
+AddToggle(PlayerPage, "WallHop", "WallHop", "Прыжок от стены при касании во время прыжка", false, function(v)
+    Config.Player.WallHopEnabled = v
+end)
+
+AddToggle(PlayerPage, "SpeedHack", "SpeedHack", "Увеличивает скорость передвижения", false, function(v)
+    Config.Player.SpeedEnabled = v
+    if not v then
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum.WalkSpeed = 16 end
+    end
+end)
+
+AddSlider(PlayerPage, "Скорость (WalkSpeed)", 16, 80, 24, function(v)
+    Config.Player.WalkSpeed = v
+end)
+
+AddToggle(PlayerPage, "JumpPowerToggle", "JumpPower", "Увеличивает высоту прыжка", false, function(v)
+    Config.Player.JumpEnabled = v
+    if not v then
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum.JumpPower = 50 end
+    end
+end)
+
+AddSlider(PlayerPage, "Сила прыжка (JumpPower)", 50, 180, 65, function(v)
+    Config.Player.JumpPower = v
 end)
 
 -- Keybind Input Handling (Hover + Middle Mouse Button -> Press Key)
@@ -1018,357 +1124,312 @@ TrackConnection(UserInputService.InputBegan:Connect(function(input, gameProcesse
 end))
 
 -- ==========================================
--- CORE LOGIC: Cached Auto Steal + Base Walk, Invisibility, Fixed ESP
+-- CORE LOGIC: Roles, Silent Aim, Aim Assist, TriggerBot, Gun Pickup, WallHop, ESP
 -- ==========================================
 
-local SpawnBasePosition = nil
-local CachedBasePosition = nil
-local lastBaseScan = 0
-
-local function RefreshSpawnBase()
-    local char = LocalPlayer.Character
-    local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart"))
-    if root then
-        SpawnBasePosition = root.Position
-        if not CachedBasePosition then
-            CachedBasePosition = root.Position
+local function PlayerHasItem(plr, itemName)
+    if not plr then return false end
+    local targetLower = itemName:lower()
+    local backpack = plr:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
+            if item.Name:lower():find(targetLower) then
+                return true
+            end
         end
     end
-end
-
-if LocalPlayer.Character then
-    RefreshSpawnBase()
-end
-
-TrackConnection(LocalPlayer.CharacterAdded:Connect(function(char)
-    task.wait(0.4)
-    if not ScriptClosed then
-        RefreshSpawnBase()
+    if plr.Character then
+        for _, item in ipairs(plr.Character:GetChildren()) do
+            if item:IsA("Tool") and item.Name:lower():find(targetLower) then
+                return true
+            end
+        end
     end
-end))
+    return false
+end
 
-local function GetRootPart(model)
-    if not model or not model.Parent then return nil end
-    if model:IsA("BasePart") then return model end
-    return model:FindFirstChild("HumanoidRootPart")
+local function GetPlayerRole(plr)
+    if not plr then return "Innocent" end
+    if PlayerHasItem(plr, "Knife") then
+        return "Murderer"
+    elseif PlayerHasItem(plr, "Gun") then
+        return "Sheriff"
+    end
+    return "Innocent"
+end
+
+local function IsValidCombatTarget(plr)
+    if not plr or plr == LocalPlayer or not plr.Character then return false end
+    local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return false end
+    if Config.Combat.TargetMurdererOnly then
+        return GetPlayerRole(plr) == "Murderer"
+    end
+    return true
+end
+
+local function FindTargetPartInModel(model, preferredName)
+    if not model then return nil end
+    return model:FindFirstChild(preferredName)
+        or model:FindFirstChild("HumanoidRootPart")
         or model:FindFirstChild("Head")
-        or model.PrimaryPart
+        or model:FindFirstChild("UpperTorso")
         or model:FindFirstChildWhichIsA("BasePart")
 end
 
-local function FindOwnBasePosition()
-    local now = os.clock()
-    if CachedBasePosition and (now - lastBaseScan < 3.0) then
-        return CachedBasePosition
-    end
-    lastBaseScan = now
+local function GetClosestTargetInFov(fovPx, hitPartName)
+    if not Camera then return nil, nil end
+    local center = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+    local bestPlr = nil
+    local bestPart = nil
+    local bestDist = fovPx
 
-    local myName = LocalPlayer.Name:lower()
-    local myDisplay = (LocalPlayer.DisplayName or ""):lower()
-
-    for _, obj in ipairs(Workspace:GetChildren()) do
-        if obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder") then
-            local n = obj.Name:lower()
-            local ownerAttr = tostring(obj:GetAttribute("Owner") or obj:GetAttribute("Player") or obj:GetAttribute("OwnerName") or ""):lower()
-            local isMyBase = (ownerAttr ~= "" and (ownerAttr == myName or ownerAttr == myDisplay))
-                or ((n:find("base") or n:find("plot") or n:find("home") or n:find("slot") or n:find("pad")) and (n:find(myName) or (myDisplay ~= "" and n:find(myDisplay))))
-
-            if isMyBase then
-                local part = obj:IsA("BasePart") and obj or GetRootPart(obj)
-                if part then
-                    CachedBasePosition = part.Position
-                    return CachedBasePosition
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if IsValidCombatTarget(plr) then
+            local part = FindTargetPartInModel(plr.Character, hitPartName)
+            if part then
+                local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                if onScreen and screenPos.Z > 0 then
+                    local d = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        bestPlr = plr
+                        bestPart = part
+                    end
                 end
             end
         end
     end
 
-    CachedBasePosition = SpawnBasePosition
-    return CachedBasePosition
+    return bestPlr, bestPart
 end
 
-local function IsStealPrompt(prompt)
-    if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then
-        return false
-    end
-    local actionText = (prompt.ActionText or ""):lower()
-    local objText = (prompt.ObjectText or ""):lower()
-    local parentName = (prompt.Parent and prompt.Parent.Name:lower()) or ""
-    local grandParentName = (prompt.Parent and prompt.Parent.Parent and prompt.Parent.Parent.Name:lower()) or ""
+-- Silent Aim Hook (Raycast + FindPartOnRay + Mouse.Hit/Target)
+local mt = getrawmetatable and getrawmetatable(game)
+if mt and newcclosure and checkcaller then
+    local oldNamecall = mt.__namecall
+    local oldIndex = mt.__index
+    if setreadonly then pcall(setreadonly, mt, false) end
 
-    if actionText:find("steal") or actionText:find("укра") or actionText:find("grab") or actionText:find("take") then
-        return true
+    mt.__namecall = newcclosure(function(self, ...)
+        local method = getnamecallmethod and getnamecallmethod()
+        if not ScriptClosed and Config.Combat.SilentAimEnabled and not checkcaller() then
+            local _, targetPart = GetClosestTargetInFov(Config.Combat.SilentAimFov, Config.Combat.SilentAimHitPart)
+            if targetPart then
+                local args = { ... }
+                if method == "Raycast" and typeof(args[1]) == "Vector3" then
+                    args[2] = (targetPart.Position - args[1]).Unit * 600
+                    return oldNamecall(self, table.unpack(args))
+                elseif (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist") and typeof(args[1]) == "Ray" then
+                    local r = args[1]
+                    args[1] = Ray.new(r.Origin, (targetPart.Position - r.Origin).Unit * 600)
+                    return oldNamecall(self, table.unpack(args))
+                end
+            end
+        end
+        return oldNamecall(self, ...)
+    end)
+
+    if oldIndex then
+        mt.__index = newcclosure(function(self, key)
+            if not ScriptClosed and Config.Combat.SilentAimEnabled and not checkcaller() and SilentAimTargetPart and SilentAimTargetPart.Parent then
+                local okClass, isMouse = pcall(function() return self:IsA("Mouse") end)
+                if okClass and isMouse then
+                    if key == "Hit" then
+                        return CFrame.new(SilentAimTargetPart.Position)
+                    elseif key == "Target" then
+                        return SilentAimTargetPart
+                    end
+                end
+            end
+            return oldIndex(self, key)
+        end)
     end
-    if objText:find("brainrot") or parentName:find("brainrot") or grandParentName:find("brainrot") or parentName:find("steal") then
-        return true
-    end
-    return false
+
+    if setreadonly then pcall(setreadonly, mt, true) end
 end
 
--- Maintain a lightweight cache of ProximityPrompts without full-workspace scans every tick
-local PromptCache = {}
+-- WallHop Logic (Triggers when jumping while adjacent to a wall)
+local lastWallHop = 0
+TrackConnection(UserInputService.JumpRequest:Connect(function()
+    if ScriptClosed or not Config.Player.WallHopEnabled then return end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum or hum.Health <= 0 then return end
+
+    local state = hum:GetState()
+    if state ~= Enum.HumanoidStateType.Freefall and state ~= Enum.HumanoidStateType.Jumping then
+        return
+    end
+
+    local now = os.clock()
+    if now - lastWallHop < 0.22 then return end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { char }
+
+    local dirs = {
+        root.CFrame.LookVector * 2.6,
+        -root.CFrame.LookVector * 2.6,
+        root.CFrame.RightVector * 2.6,
+        -root.CFrame.RightVector * 2.6
+    }
+
+    for _, dir in ipairs(dirs) do
+        local hit = Workspace:Raycast(root.Position, dir, params)
+        if hit and hit.Instance and hit.Instance.CanCollide then
+            lastWallHop = now
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            local vel = root.AssemblyLinearVelocity
+            root.AssemblyLinearVelocity = Vector3.new(vel.X, math.max(hum.JumpPower, 52), vel.Z)
+            break
+        end
+    end
+end))
+
+-- Auto Gun Pickup Cache & Loop
+local GunDropCache = {}
 for _, d in ipairs(Workspace:GetDescendants()) do
-    if d:IsA("ProximityPrompt") and IsStealPrompt(d) then
-        PromptCache[d] = true
+    if d.Name == "GunDrop" and (d:IsA("BasePart") or d:IsA("Model")) then
+        GunDropCache[d] = true
     end
 end
 
 TrackConnection(Workspace.DescendantAdded:Connect(function(d)
     if ScriptClosed then return end
-    if d:IsA("ProximityPrompt") and IsStealPrompt(d) then
-        PromptCache[d] = true
+    if d.Name == "GunDrop" and (d:IsA("BasePart") or d:IsA("Model")) then
+        GunDropCache[d] = true
     end
 end))
 
 TrackConnection(Workspace.DescendantRemoving:Connect(function(d)
-    if d:IsA("ProximityPrompt") then
-        PromptCache[d] = nil
+    if GunDropCache[d] then
+        GunDropCache[d] = nil
+        DestroyEspEntry(d)
     end
 end))
 
-local function GetPromptPart(prompt)
-    local p = prompt.Parent
-    if not p then return nil end
-    if p:IsA("BasePart") then return p end
-    if p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then return p.Parent end
-    return p:FindFirstChildWhichIsA("BasePart")
-end
-
-local function TriggerPromptSafely(prompt)
-    if not prompt or not prompt.Parent then return end
-    pcall(function()
-        if fireproximityprompt then
-            fireproximityprompt(prompt)
-        else
-            prompt:InputHoldBegin()
-            task.delay(math.max(prompt.HoldDuration or 0, 0.04), function()
-                if prompt and prompt.Parent then
-                    prompt:InputHoldEnd()
-                end
-            end)
-        end
-    end)
-end
-
-local function HasBrainrotInCharacter(char)
-    if not char then return false end
-    for _, obj in ipairs(char:GetChildren()) do
-        local n = obj.Name:lower()
-        if n:find("brainrot") or obj:GetAttribute("Brainrot") ~= nil or obj:GetAttribute("IsBrainrot") ~= nil then
-            return true
-        end
-    end
-    return false
-end
-
--- 1. Smooth, Lag-Free Auto Steal + Base Walk (uses cached prompts + throttled MoveTo)
 task.spawn(function()
-    local lastSteal = 0
-    local lastMoveCommand = 0
-    local returningToBase = false
-    local returnUntil = 0
-
-    while not ScriptClosed and task.wait(0.15) do
+    while not ScriptClosed and task.wait(0.2) do
         if ScriptClosed then break end
-        if not Config.Main.AutoStealEnabled then
-            returningToBase = false
-            continue
-        end
+        if not Config.Player.AutoGunPickup then continue end
 
-        local myChar = LocalPlayer.Character
-        local myRoot = GetRootPart(myChar)
-        local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
-        if not myRoot or not myHum or myHum.Health <= 0 then continue end
+        local role = GetPlayerRole(LocalPlayer)
+        if role == "Murderer" or role == "Sheriff" then continue end
 
-        local now = os.clock()
-        local carrying = HasBrainrotInCharacter(myChar)
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then continue end
 
-        if carrying and Config.Main.AutoReturnToBase then
-            returningToBase = true
-            returnUntil = math.max(returnUntil, now + 4.5)
-        end
-
-        if returningToBase then
-            local basePos = FindOwnBasePosition()
-            if basePos and now < returnUntil then
-                local flatDist = (Vector3.new(basePos.X, myRoot.Position.Y, basePos.Z) - myRoot.Position).Magnitude
-                if flatDist > 5 then
-                    if now - lastMoveCommand >= 0.35 then
-                        lastMoveCommand = now
-                        pcall(function()
-                            myHum:MoveTo(basePos)
-                        end)
-                    end
-                    continue
-                else
-                    returningToBase = false
-                end
+        for drop in pairs(GunDropCache) do
+            if not drop or not drop.Parent then
+                GunDropCache[drop] = nil
             else
-                returningToBase = false
-            end
-        end
-
-        if now - lastSteal >= Config.Main.StealCooldown then
-            local bestPrompt = nil
-            local bestDist = Config.Main.StealRange
-
-            for prompt in pairs(PromptCache) do
-                if not prompt or not prompt.Parent or not prompt.Enabled then
-                    PromptCache[prompt] = nil
-                else
-                    local part = GetPromptPart(prompt)
-                    if part then
-                        local dist = (myRoot.Position - part.Position).Magnitude
-                        if dist <= bestDist then
-                            bestDist = dist
-                            bestPrompt = prompt
+                local part = drop:IsA("BasePart") and drop or drop:FindFirstChildWhichIsA("BasePart")
+                if part then
+                    if firetouchinterest then
+                        pcall(function()
+                            firetouchinterest(root, part, 0)
+                            task.wait(0.03)
+                            firetouchinterest(root, part, 1)
+                        end)
+                    else
+                        local prevCf = root.CFrame
+                        root.CFrame = part.CFrame + Vector3.new(0, 1.5, 0)
+                        task.wait(0.12)
+                        if root and root.Parent then
+                            root.CFrame = prevCf
                         end
                     end
-                end
-            end
-
-            if bestPrompt then
-                lastSteal = now
-                TriggerPromptSafely(bestPrompt)
-                if Config.Main.AutoReturnToBase then
-                    returningToBase = true
-                    returnUntil = now + 4.5
+                    break
                 end
             end
         end
     end
 end)
 
--- 2. Invisibility + Lowering Carried Brainrot Under Character / Map
-local function ConcealCarriedBrainrot(char, root)
-    if not char or not root then return end
+-- RenderStepped Loop: Silent Target, Aim Assist, TriggerBot, SpinBot, Speed & Jump
+local spinAngle = 0
+local lastTriggerShot = 0
 
-    for _, obj in ipairs(char:GetDescendants()) do
-        local ancestorModel = obj:FindFirstAncestorWhichIsA("Model")
-        local ancestorTool = obj:FindFirstAncestorOfClass("Tool")
-        local isBrainrotItem = obj.Name:lower():find("brainrot")
-            or (ancestorModel and ancestorModel.Name:lower():find("brainrot"))
-            or (ancestorTool and ancestorTool.Name:lower():find("brainrot"))
+TrackConnection(RunService.RenderStepped:Connect(function(dt)
+    if ScriptClosed then return end
 
-        if isBrainrotItem then
-            if obj:IsA("BasePart") then
-                if not SavedBrainrotStates[obj] then
-                    SavedBrainrotStates[obj] = { Transparency = obj.Transparency, HadOffset = false }
-                end
-                obj.LocalTransparencyModifier = 1
-                if obj.Transparency < 1 then
-                    obj.Transparency = 1
-                end
-            elseif obj:IsA("Motor6D") and Config.Main.HideCarriedBrainrot then
-                if not SavedBrainrotStates[obj] then
-                    SavedBrainrotStates[obj] = { C0 = obj.C0, HadOffset = true }
-                end
-                obj.C0 = CFrame.new(0, -14, 0)
+    if Config.Combat.SilentAimEnabled then
+        local _, sPart = GetClosestTargetInFov(Config.Combat.SilentAimFov, Config.Combat.SilentAimHitPart)
+        SilentAimTargetPart = sPart
+    else
+        SilentAimTargetPart = nil
+    end
+
+    if Config.Combat.AimAssistEnabled and Camera then
+        if not ((isGuiOpen or isResizing) and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) then
+            local _, targetPart = GetClosestTargetInFov(Config.Combat.AimAssistFov, Config.Combat.SilentAimHitPart)
+            if targetPart then
+                local lookAtCf = CFrame.lookAt(Camera.CFrame.Position, targetPart.Position)
+                Camera.CFrame = Camera.CFrame:Lerp(lookAtCf, math.clamp(Config.Combat.AimAssistSmoothness, 0.02, 1))
             end
         end
     end
 
-    if Config.Main.HideCarriedBrainrot then
-        for _, obj in ipairs(char:GetChildren()) do
-            if obj:IsA("Model") or obj:IsA("Tool") then
-                local n = obj.Name:lower()
-                if n:find("brainrot") or obj:GetAttribute("Brainrot") ~= nil or obj:GetAttribute("IsBrainrot") ~= nil then
-                    for _, part in ipairs(obj:GetDescendants()) do
-                        if part:IsA("BasePart") then
-                            if not SavedBrainrotStates[part] then
-                                SavedBrainrotStates[part] = { Transparency = part.Transparency, HadOffset = false }
-                            end
-                            part.LocalTransparencyModifier = 1
-                            if part.Transparency < 1 then
-                                part.Transparency = 1
-                            end
-                            pcall(function()
-                                part.CFrame = CFrame.new(root.Position.X, root.Position.Y - 14, root.Position.Z)
-                            end)
-                        end
+    if Config.Combat.TriggerBotEnabled and Camera and not isGuiOpen then
+        local now = os.clock()
+        if now - lastTriggerShot >= Config.Combat.TriggerBotDelay then
+            local char = LocalPlayer.Character
+            local equippedTool = char and char:FindFirstChildOfClass("Tool")
+            if equippedTool then
+                local ray = Camera:ViewportPointToRay(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+                local params = RaycastParams.new()
+                params.FilterType = Enum.RaycastFilterType.Exclude
+                params.FilterDescendantsInstances = { char }
+                local hit = Workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+                if hit and hit.Instance then
+                    local hitModel = hit.Instance:FindFirstAncestorOfClass("Model")
+                    local targetPlr = hitModel and Players:GetPlayerFromCharacter(hitModel)
+                    if targetPlr and IsValidCombatTarget(targetPlr) then
+                        lastTriggerShot = now
+                        pcall(function()
+                            equippedTool:Activate()
+                        end)
                     end
                 end
             end
         end
     end
-end
 
-TrackConnection(RunService.RenderStepped:Connect(function()
-    if ScriptClosed then return end
     local char = LocalPlayer.Character
-    if not char then return end
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
 
-    if Config.Main.InvisibilityEnabled then
-        for _, obj in ipairs(char:GetDescendants()) do
-            if obj:IsA("BasePart") and obj.Name ~= "HumanoidRootPart" then
-                if not SavedPartStates[obj] then
-                    SavedPartStates[obj] = { Transparency = obj.Transparency }
-                end
-                obj.LocalTransparencyModifier = 1
-                if obj.Transparency < 1 then
-                    obj.Transparency = 1
-                end
-            elseif obj:IsA("Decal") or obj:IsA("Texture") then
-                if not SavedPartStates[obj] then
-                    SavedPartStates[obj] = { Transparency = obj.Transparency }
-                end
-                obj.Transparency = 1
-            elseif obj:IsA("BillboardGui") then
-                if SavedGuiStates[obj] == nil then
-                    SavedGuiStates[obj] = obj.Enabled
-                end
-                obj.Enabled = false
-            end
+    if hum then
+        if Config.Player.SpeedEnabled then
+            hum.WalkSpeed = Config.Player.WalkSpeed
         end
+        if Config.Player.JumpEnabled then
+            hum.UseJumpPower = true
+            hum.JumpPower = Config.Player.JumpPower
+        end
+    end
 
-        local root = GetRootPart(char)
-        ConcealCarriedBrainrot(char, root)
+    if root and hum and Config.Visuals.SpinBotEnabled then
+        hum.AutoRotate = false
+        spinAngle = (spinAngle + dt * Config.Visuals.SpinSpeed * 12) % 360
+        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.rad(spinAngle), 0)
     end
 end))
 
--- 3. Fixed ESP System (Players & Cached Brainrot Targets)
+-- ESP Roles & GunDrop System
 local EspFolder = Instance.new("Folder")
-EspFolder.Name = "CoderScripts_BR_ESP"
+EspFolder.Name = "CoderScripts_MM2_ESP"
 pcall(function() EspFolder.Parent = GuiParent end)
 if not EspFolder.Parent then
     EspFolder.Parent = ScreenGui
 end
 
 local MAX_HIGHLIGHTS = 24
-
-local function IsBrainrotCandidate(inst)
-    if not inst or not inst.Parent then return false end
-    if Players:GetPlayerFromCharacter(inst) then return false end
-    local n = inst.Name:lower()
-    if n:find("brainrot") then return true end
-    for _, attrName in ipairs({ "Brainrot", "IsBrainrot", "Rarity", "Income", "Value" }) do
-        if inst:GetAttribute(attrName) ~= nil then
-            return true
-        end
-    end
-    return false
-end
-
-local BrainrotCache = {}
-for _, d in ipairs(Workspace:GetDescendants()) do
-    if (d:IsA("Model") or d:IsA("BasePart")) and IsBrainrotCandidate(d) then
-        BrainrotCache[d] = true
-    end
-end
-
-TrackConnection(Workspace.DescendantAdded:Connect(function(d)
-    if ScriptClosed then return end
-    if (d:IsA("Model") or d:IsA("BasePart")) and IsBrainrotCandidate(d) then
-        BrainrotCache[d] = true
-    end
-end))
-
-TrackConnection(Workspace.DescendantRemoving:Connect(function(d)
-    if BrainrotCache[d] then
-        BrainrotCache[d] = nil
-        DestroyEspEntry(d)
-    end
-end))
+local MAX_ESP_DISTANCE = 650
 
 task.spawn(function()
     while not ScriptClosed and task.wait(0.25) do
@@ -1379,50 +1440,49 @@ task.spawn(function()
         end
 
         local myChar = LocalPlayer.Character
-        local myRoot = GetRootPart(myChar)
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
         local myPos = myRoot and myRoot.Position
 
         local seen = {}
         local ranked = {}
 
-        if Config.Visuals.EspPlayers then
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character then
-                    local char = plr.Character
-                    local root = GetRootPart(char)
-                    local hum = char:FindFirstChildOfClass("Humanoid")
-                    if root and (not hum or hum.Health > 0) then
-                        local dist = myPos and math.floor((myPos - root.Position).Magnitude) or 0
-                        if dist <= Config.Visuals.MaxEspDistance then
-                            seen[char] = true
-                            table.insert(ranked, {
-                                Target = char,
-                                Root = root,
-                                Category = "Player",
-                                Label = plr.Name,
-                                Dist = dist
-                            })
-                        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character then
+                local char = plr.Character
+                local root = FindTargetPartInModel(char, "HumanoidRootPart")
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if root and (not hum or hum.Health > 0) then
+                    local dist = myPos and math.floor((myPos - root.Position).Magnitude) or 0
+                    if dist <= MAX_ESP_DISTANCE then
+                        local role = GetPlayerRole(plr)
+                        seen[char] = true
+                        table.insert(ranked, {
+                            Target = char,
+                            Root = root,
+                            Color = Theme.Roles[role] or Theme.Roles.Innocent,
+                            Text = string.format("%s [%s] [%dm]", plr.Name, role, dist),
+                            Dist = dist
+                        })
                     end
                 end
             end
         end
 
-        if Config.Visuals.EspBrainrots then
-            for obj in pairs(BrainrotCache) do
-                if not obj or not obj.Parent then
-                    BrainrotCache[obj] = nil
-                elseif not seen[obj] then
-                    local root = GetRootPart(obj)
-                    if root and root.Parent then
-                        local dist = myPos and math.floor((myPos - root.Position).Magnitude) or 0
-                        if dist <= Config.Visuals.MaxEspDistance then
-                            seen[obj] = true
+        if Config.Visuals.EspGunDrop then
+            for drop in pairs(GunDropCache) do
+                if not drop or not drop.Parent then
+                    GunDropCache[drop] = nil
+                else
+                    local part = drop:IsA("BasePart") and drop or drop:FindFirstChildWhichIsA("BasePart")
+                    if part then
+                        local dist = myPos and math.floor((myPos - part.Position).Magnitude) or 0
+                        if dist <= MAX_ESP_DISTANCE then
+                            seen[drop] = true
                             table.insert(ranked, {
-                                Target = obj,
-                                Root = root,
-                                Category = "Brainrot",
-                                Label = obj.Name,
+                                Target = drop,
+                                Root = part,
+                                Color = Theme.Roles.Gun,
+                                Text = string.format("[GunDrop] [%dm]", dist),
                                 Dist = dist
                             })
                         end
@@ -1445,17 +1505,15 @@ task.spawn(function()
         for _, item in ipairs(ranked) do
             if ScriptClosed then break end
             local target = item.Target
-            local color = (item.Category == "Brainrot") and Theme.Colors.Brainrot or Theme.Colors.Player
-            local tagText = string.format("[%s] %s [%dm]", item.Category, item.Label, item.Dist)
             local entry = ActiveEspObjects[target]
 
             if not entry then
                 local bb = Instance.new("BillboardGui")
-                bb.Name = "BrEspTag"
+                bb.Name = "Mm2EspTag"
                 bb.Size = UDim2.new(0, 200, 0, 28)
                 bb.StudsOffset = Vector3.new(0, 3.0, 0)
                 bb.AlwaysOnTop = true
-                bb.MaxDistance = Config.Visuals.MaxEspDistance
+                bb.MaxDistance = MAX_ESP_DISTANCE
                 bb.Adornee = item.Root
                 bb.Parent = EspFolder
 
@@ -1464,26 +1522,26 @@ task.spawn(function()
                 lbl.BackgroundTransparency = 1
                 lbl.Font = Enum.Font.GothamBold
                 lbl.TextSize = 13
-                lbl.TextColor3 = color
+                lbl.TextColor3 = item.Color
                 lbl.TextStrokeTransparency = 0.25
-                lbl.Text = tagText
+                lbl.Text = item.Text
                 lbl.Parent = bb
 
                 entry = { Highlight = nil, Billboard = bb, Label = lbl }
                 ActiveEspObjects[target] = entry
             else
                 entry.Billboard.Adornee = item.Root
-                entry.Label.TextColor3 = color
-                entry.Label.Text = tagText
+                entry.Label.TextColor3 = item.Color
+                entry.Label.Text = item.Text
             end
 
             if hlCount < MAX_HIGHLIGHTS then
                 hlCount += 1
                 if not entry.Highlight then
                     local hl = Instance.new("Highlight")
-                    hl.Name = "BrEspHighlight"
+                    hl.Name = "Mm2EspHighlight"
                     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                    hl.FillColor = color
+                    hl.FillColor = item.Color
                     hl.OutlineColor = Color3.new(1, 1, 1)
                     hl.FillTransparency = 0.55
                     hl.OutlineTransparency = 0.1
@@ -1492,7 +1550,7 @@ task.spawn(function()
                     entry.Highlight = hl
                 else
                     entry.Highlight.Adornee = target
-                    entry.Highlight.FillColor = color
+                    entry.Highlight.FillColor = item.Color
                 end
             elseif entry.Highlight then
                 entry.Highlight:Destroy()
